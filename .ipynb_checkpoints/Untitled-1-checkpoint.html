@@ -1,0 +1,893 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Penguin Buddy — Interactive 3D Viewer</title>
+<style>
+  :root {
+    --panel-bg: rgba(20, 23, 30, 0.88);
+    --panel-border: #3a4254;
+    --accent: #5ab0ff;
+  }
+  html, body { margin:0; height:100%; background:#eef1f5; overflow:hidden; font-family:-apple-system,Segoe UI,Roboto,sans-serif; color:#e8e8e8; }
+  canvas { display:block; width:100%; height:100%; cursor:grab; }
+  canvas.dragging { cursor:grabbing; }
+
+  .panel {
+    position:absolute; background:var(--panel-bg); border:1px solid var(--panel-border);
+    border-radius:10px; padding:10px 12px; font-size:12px; line-height:1.4; z-index:10;
+  }
+  .panel h2 { font-size:13px; margin:0 0 8px; color:#fff; }
+  .panel h3 { font-size:11px; margin:10px 0 4px; color:#9fb3cc; text-transform:uppercase; letter-spacing:0.04em; }
+
+  #hud { top:10px; left:10px; max-width:300px; }
+  #hud .note { color:#ffcf6b; margin-top:6px; font-size:11px; }
+
+  #viewButtons { top:10px; left:50%; transform:translateX(-50%); display:flex; gap:6px; padding:8px; }
+  #viewButtons button { margin:0; }
+
+  button {
+    background:#2d3340; color:#fff; border:1px solid #4a5468; border-radius:6px;
+    padding:5px 10px; cursor:pointer; font-size:12px;
+  }
+  button:hover { background:#3a4254; }
+  button.active { background:var(--accent); color:#0a0f16; border-color:var(--accent); }
+
+  #partsPanel { top:10px; right:10px; width:260px; max-height:46vh; overflow-y:auto; }
+  .partRow { display:flex; align-items:center; gap:6px; padding:3px 2px; border-radius:4px; cursor:pointer; }
+  .partRow:hover { background:rgba(255,255,255,0.08); }
+  .partRow.selected { background:rgba(90,176,255,0.25); }
+  .swatch { width:10px; height:10px; border-radius:2px; flex:0 0 auto; border:1px solid rgba(255,255,255,0.3); }
+  .partRow .pname { flex:1; }
+  .partRow .pdims { color:#9fb3cc; font-size:10px; }
+  .partRow input[type=checkbox] { margin:0; }
+
+  #designPanel { bottom:10px; right:10px; width:260px; }
+  #designPanel label { display:block; margin-top:6px; }
+  #designPanel .row { display:flex; justify-content:space-between; }
+  #designPanel input[type=range] { width:100%; }
+
+  #elecPanel { top:calc(46vh + 20px); right:10px; width:260px; }
+  #elecPanel label { display:flex; align-items:center; gap:6px; margin:4px 0; }
+
+  #fitPanel { bottom:10px; left:10px; width:320px; max-height:50vh; overflow-y:auto; }
+  .fitRow { display:flex; align-items:flex-start; gap:6px; padding:3px 0; border-bottom:1px solid rgba(255,255,255,0.06); }
+  .dot { width:10px; height:10px; border-radius:50%; margin-top:2px; flex:0 0 auto; }
+  .dot.PASS { background:#3ddc84; }
+  .dot.FAIL { background:#ff5a5a; }
+  .dot.UNKNOWN { background:#8a93a3; }
+  .fitLabel { flex:1; }
+  .fitTag { font-size:9px; opacity:0.8; }
+
+  #toggleRow { position:absolute; left:50%; transform:translateX(-50%); bottom:10px; display:flex; gap:10px; z-index:10; }
+  #toggleRow .panel { position:static; display:flex; align-items:center; gap:8px; }
+  #toggleRow input[type=range] { width:140px; }
+
+  .dimLabel {
+    position:absolute; color:#1a1f28; background:rgba(255,255,255,0.85); padding:1px 5px;
+    border-radius:4px; font-size:10px; white-space:nowrap; pointer-events:none; transform:translate(-50%,-50%);
+    border:1px solid #c7d0dc;
+  }
+
+  ::-webkit-scrollbar { width:8px; }
+  ::-webkit-scrollbar-thumb { background:#4a5468; border-radius:4px; }
+</style>
+</head>
+<body>
+
+<canvas id="gl"></canvas>
+<div id="labelLayer"></div>
+
+<div id="hud" class="panel">
+  <h2>🐧 Penguin Buddy — Interactive Viewer</h2>
+  <div>Drag = rotate · Shift+drag = pan · Scroll = zoom</div>
+  <div class="note">Built in plain WebGL (no CDN/Three.js — this lab sandbox has no internet access). Shapes are a stylized stand-in for the real boolean geometry in <code>penguin_buddy.scad</code>, which is the authoritative file for printing.</div>
+</div>
+
+<div id="viewButtons" class="panel">
+  <button data-view="front">Front</button>
+  <button data-view="rear">Rear</button>
+  <button data-view="side">Side</button>
+  <button data-view="top">Top</button>
+  <button data-view="bottom">Bottom</button>
+  <button data-view="iso" class="active">Isometric</button>
+</div>
+
+<div id="partsPanel" class="panel">
+  <h2>Parts List</h2>
+  <div id="partsList"></div>
+</div>
+
+<div id="elecPanel" class="panel">
+  <h2>Electronics Visibility</h2>
+  <div id="elecList"></div>
+</div>
+
+<div id="designPanel" class="panel">
+  <h2>Live Design Sliders</h2>
+  <label>Overall height <span class="row"><span></span><span id="v_bodyH"></span></span>
+    <input type="range" id="s_bodyH" min="140" max="260" value="192"></label>
+  <label>Body width <span class="row"><span></span><span id="v_bodyW"></span></span>
+    <input type="range" id="s_bodyW" min="170" max="280" value="215"></label>
+  <label>Body depth <span class="row"><span></span><span id="v_bodyD"></span></span>
+    <input type="range" id="s_bodyD" min="40" max="90" value="58"></label>
+  <label>Display size <span class="row"><span></span><span id="v_dispScale"></span></span>
+    <input type="range" id="s_dispScale" min="70" max="130" value="100"></label>
+  <label>Camera position (Y) <span class="row"><span></span><span id="v_camY"></span></span>
+    <input type="range" id="s_camY" min="-30" max="30" value="0"></label>
+  <label>Wing size <span class="row"><span></span><span id="v_wingScale"></span></span>
+    <input type="range" id="s_wingScale" min="60" max="150" value="100"></label>
+  <label>Rear shell thickness <span class="row"><span></span><span id="v_rearT"></span></span>
+    <input type="range" id="s_rearT" min="4" max="20" value="10"></label>
+  <button id="resetDesign" style="margin-top:8px;width:100%;">Reset to defaults</button>
+</div>
+
+<div id="fitPanel" class="panel">
+  <h2>Fit-Check</h2>
+  <div id="fitList"></div>
+</div>
+
+<div id="toggleRow">
+  <div class="panel">Explode <input type="range" id="explodeSlider" min="0" max="100" value="0"> <span id="explodeVal">0%</span></div>
+  <div class="panel">X-Ray <input type="range" id="xraySlider" min="0" max="100" value="0"> <span id="xrayVal">0%</span></div>
+  <div class="panel"><label><input type="checkbox" id="dimToggle"> Show dimensions (mm)</label></div>
+</div>
+
+<script>
+const canvas = document.getElementById('gl');
+const gl = canvas.getContext('webgl');
+const labelLayer = document.getElementById('labelLayer');
+
+function resize() {
+  canvas.width = canvas.clientWidth * devicePixelRatio;
+  canvas.height = canvas.clientHeight * devicePixelRatio;
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+window.addEventListener('resize', resize);
+
+// ===================================================================
+// mat4 helpers (column-major, no libraries)
+// ===================================================================
+function m4Identity(){ const m=new Float32Array(16); m[0]=m[5]=m[10]=m[15]=1; return m; }
+function m4Multiply(a,b){
+  const out=new Float32Array(16);
+  for(let c=0;c<4;c++) for(let r=0;r<4;r++){
+    let sum=0;
+    for(let k=0;k<4;k++) sum+=a[k*4+r]*b[c*4+k];
+    out[c*4+r]=sum;
+  }
+  return out;
+}
+function m4Translate(x,y,z){ const m=m4Identity(); m[12]=x; m[13]=y; m[14]=z; return m; }
+function m4Scale(x,y,z){ const m=m4Identity(); m[0]=x; m[5]=y; m[10]=z; return m; }
+function m4RotateX(rad){ const m=m4Identity(); const c=Math.cos(rad),s=Math.sin(rad); m[5]=c; m[6]=s; m[9]=-s; m[10]=c; return m; }
+function m4RotateY(rad){ const m=m4Identity(); const c=Math.cos(rad),s=Math.sin(rad); m[0]=c; m[2]=-s; m[8]=s; m[10]=c; return m; }
+function m4Perspective(fovy, aspect, near, far){
+  const f=1/Math.tan(fovy/2), nf=1/(near-far);
+  const m=new Float32Array(16);
+  m[0]=f/aspect; m[5]=f; m[10]=(far+near)*nf; m[11]=-1; m[14]=2*far*near*nf;
+  return m;
+}
+function m4Apply(m, x, y, z){
+  const w = m[3]*x+m[7]*y+m[11]*z+m[15];
+  return [
+    (m[0]*x+m[4]*y+m[8]*z+m[12]) / w,
+    (m[1]*x+m[5]*y+m[9]*z+m[13]) / w,
+    (m[2]*x+m[6]*y+m[10]*z+m[14]) / w,
+    w
+  ];
+}
+
+// ===================================================================
+// geometry builders — positions baked directly in local-part space
+// ===================================================================
+function buildEllipsoid(rx, ry, rz, segments, rings, bulgeFn, flattenAt, vStart, vEnd) {
+  vStart = vStart===undefined?0:vStart; vEnd = vEnd===undefined?1:vEnd;
+  const positions=[], normals=[], indices=[];
+  for (let r=0; r<=rings; r++){
+    const v = vStart + (vEnd-vStart)*(r/rings), theta = v*Math.PI;
+    const y = Math.cos(theta), ringR = Math.sin(theta);
+    const bulge = bulgeFn ? bulgeFn(y) : 1;
+    for (let s=0; s<=segments; s++){
+      const u = s/segments, phi = u*2*Math.PI;
+      const x = ringR*Math.cos(phi)*bulge;
+      const z = ringR*Math.sin(phi)*bulge;
+      let py = y;
+      if (flattenAt !== null && flattenAt !== undefined && py < flattenAt) py = flattenAt;
+      positions.push(x*rx, py*ry, z*rz);
+      const len = Math.hypot(x,y,z) || 1;
+      normals.push(x/len, y/len, z/len);
+    }
+  }
+  for (let r=0; r<rings; r++) for (let s=0; s<segments; s++){
+    const a=r*(segments+1)+s, b=a+segments+1;
+    indices.push(a,b,a+1, b,b+1,a+1);
+  }
+  return { positions:new Float32Array(positions), normals:new Float32Array(normals), indices:new Uint16Array(indices) };
+}
+
+function buildPlane(w, h, nz) {
+  const hw=w/2, hh=h/2;
+  const positions = new Float32Array([-hw,-hh,0, hw,-hh,0, hw,hh,0, -hw,hh,0]);
+  const normals = new Float32Array([0,0,nz, 0,0,nz, 0,0,nz, 0,0,nz]);
+  const indices = new Uint16Array(nz>=0 ? [0,1,2, 0,2,3] : [0,2,1, 0,3,2]);
+  return { positions, normals, indices };
+}
+
+function buildBox(w,h,d){
+  const x=w/2,y=h/2,z=d/2;
+  const faces = [
+    {n:[0,0,1],  v:[[-x,-y,z],[x,-y,z],[x,y,z],[-x,y,z]]},
+    {n:[0,0,-1], v:[[x,-y,-z],[-x,-y,-z],[-x,y,-z],[x,y,-z]]},
+    {n:[1,0,0],  v:[[x,-y,z],[x,-y,-z],[x,y,-z],[x,y,z]]},
+    {n:[-1,0,0], v:[[-x,-y,-z],[-x,-y,z],[-x,y,z],[-x,y,-z]]},
+    {n:[0,1,0],  v:[[-x,y,z],[x,y,z],[x,y,-z],[-x,y,-z]]},
+    {n:[0,-1,0], v:[[-x,-y,-z],[x,-y,-z],[x,-y,z],[-x,-y,z]]},
+  ];
+  const positions=[], normals=[], indices=[];
+  faces.forEach((f,fi)=>{
+    f.v.forEach(p=>{ positions.push(...p); normals.push(...f.n); });
+    const b=fi*4;
+    indices.push(b,b+1,b+2, b,b+2,b+3);
+  });
+  return { positions:new Float32Array(positions), normals:new Float32Array(normals), indices:new Uint16Array(indices) };
+}
+
+function buildCylinder(radius, height, segments){
+  const positions=[], normals=[], indices=[];
+  const hh=height/2;
+  for (let s=0;s<=segments;s++){
+    const a=s/segments*Math.PI*2, cx=Math.cos(a), cz=Math.sin(a);
+    positions.push(cx*radius,-hh,cz*radius); normals.push(cx,0,cz);
+    positions.push(cx*radius, hh,cz*radius); normals.push(cx,0,cz);
+  }
+  for (let s=0;s<segments;s++){
+    const a=s*2, b=a+2;
+    indices.push(a,a+1,b, b,a+1,b+1);
+  }
+  // caps
+  const topCenter = positions.length/3;
+  positions.push(0,hh,0); normals.push(0,1,0);
+  const botCenter = topCenter+1;
+  positions.push(0,-hh,0); normals.push(0,-1,0);
+  for (let s=0;s<segments;s++){
+    const a=s*2, b=(s+1)*2;
+    indices.push(topCenter, a+1, b+1);
+    indices.push(botCenter, b, a);
+  }
+  return { positions:new Float32Array(positions), normals:new Float32Array(normals), indices:new Uint16Array(indices) };
+}
+
+// ===================================================================
+// shader program
+// ===================================================================
+const vsSrc = `
+  attribute vec3 aPosition;
+  attribute vec3 aNormal;
+  uniform mat4 uModel;
+  uniform mat4 uMVP;
+  uniform mat3 uNormalMat;
+  varying vec3 vNormal;
+  varying vec3 vWorldPos;
+  void main() {
+    vec4 world = uModel * vec4(aPosition, 1.0);
+    gl_Position = uMVP * vec4(aPosition, 1.0);
+    vNormal = normalize(uNormalMat * aNormal);
+    vWorldPos = world.xyz;
+  }
+`;
+const fsSrc = `
+  precision mediump float;
+  varying vec3 vNormal;
+  varying vec3 vWorldPos;
+  uniform vec3 uColor;
+  uniform float uAlpha;
+  uniform float uHighlight;
+  void main() {
+    vec3 key = normalize(vec3(0.45, 0.85, 0.6));
+    vec3 fill = normalize(vec3(-0.5, 0.2, -0.4));
+    float diffKey = max(dot(vNormal, key), 0.0);
+    float diffFill = max(dot(vNormal, fill), 0.0) * 0.25;
+    vec3 base = uColor * (0.40 + diffKey * 0.70 + diffFill);
+    base = mix(base, vec3(1.0, 0.85, 0.3), uHighlight * 0.5);
+    gl_FragColor = vec4(base, uAlpha);
+  }
+`;
+function compile(src, type){
+  const sh=gl.createShader(type);
+  gl.shaderSource(sh,src);
+  gl.compileShader(sh);
+  if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(sh);
+  return sh;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(vsSrc, gl.VERTEX_SHADER));
+gl.attachShader(prog, compile(fsSrc, gl.FRAGMENT_SHADER));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+const aPosition = gl.getAttribLocation(prog,'aPosition');
+const aNormal = gl.getAttribLocation(prog,'aNormal');
+const uModel = gl.getUniformLocation(prog,'uModel');
+const uMVP = gl.getUniformLocation(prog,'uMVP');
+const uNormalMat = gl.getUniformLocation(prog,'uNormalMat');
+const uColor = gl.getUniformLocation(prog,'uColor');
+const uAlpha = gl.getUniformLocation(prog,'uAlpha');
+const uHighlight = gl.getUniformLocation(prog,'uHighlight');
+
+// grid shader (simple colored lines, no lighting)
+const gridVsSrc = `
+  attribute vec3 aPosition;
+  uniform mat4 uMVP;
+  void main(){ gl_Position = uMVP * vec4(aPosition,1.0); }
+`;
+const gridFsSrc = `
+  precision mediump float;
+  uniform vec3 uColor;
+  void main(){ gl_FragColor = vec4(uColor,1.0); }
+`;
+const gridProg = gl.createProgram();
+gl.attachShader(gridProg, compile(gridVsSrc, gl.VERTEX_SHADER));
+gl.attachShader(gridProg, compile(gridFsSrc, gl.FRAGMENT_SHADER));
+gl.linkProgram(gridProg);
+const gridAPosition = gl.getAttribLocation(gridProg,'aPosition');
+const gridUMVP = gl.getUniformLocation(gridProg,'uMVP');
+const gridUColor = gl.getUniformLocation(gridProg,'uColor');
+
+function makeBuffers(mesh){
+  const posBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, mesh.positions, gl.STATIC_DRAW);
+  const normBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, mesh.normals, gl.STATIC_DRAW);
+  const idxBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
+  return { posBuf, normBuf, idxBuf, count: mesh.indices.length };
+}
+
+// ground grid (built once, large enough to cover any slider range)
+function buildGrid(size, divisions){
+  const positions=[]; const half=size/2; const step=size/divisions;
+  for (let i=0;i<=divisions;i++){
+    const p = -half + i*step;
+    positions.push(-half,0,p, half,0,p);
+    positions.push(p,0,-half, p,0,half);
+  }
+  return new Float32Array(positions);
+}
+const gridPositions = buildGrid(600, 24);
+const gridBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
+gl.bufferData(gl.ARRAY_BUFFER, gridPositions, gl.STATIC_DRAW);
+
+// ===================================================================
+// colors / materials
+// ===================================================================
+const COLORS = {
+  blue:   [0.47, 0.76, 0.92],
+  white:  [0.95, 0.96, 0.98],
+  orange: [0.96, 0.62, 0.30],
+  black:  [0.08, 0.08, 0.10],
+  darkscreen: [0.08, 0.20, 0.45],
+  gray:   [0.55, 0.58, 0.62],
+  darkgray: [0.25,0.27,0.30],
+  green:  [0.22, 0.55, 0.35],
+  silver: [0.75, 0.78, 0.82],
+};
+
+// ===================================================================
+// PARTS_META — static descriptors. "group" drives the Electronics
+// visibility checkboxes. "printable" drives what shows in the parts list
+// as a real print vs. a reference-only mock.
+// ===================================================================
+const PARTS_META = [
+  { key:'front_shell',  name:'Front Shell',        group:'front_shell', color:'blue',   printable:true },
+  { key:'belly',        name:'Belly / Bezel Plate',group:'display',     color:'white',  printable:true, label:'(part of display_frame)' },
+  { key:'display_frame',name:'Display Frame',      group:'display',     color:'white',  printable:true },
+  { key:'display',      name:'Elecrow 7" Display', group:'display',     color:'darkscreen', printable:false },
+  { key:'camera_bracket',name:'Camera Bracket',    group:'camera',      color:'gray',   printable:true },
+  { key:'camera',       name:'Camera Module',      group:'camera',      color:'darkgray', printable:false },
+  { key:'pi_bracket',   name:'Pi 5 Bracket',       group:'brackets',    color:'white',  printable:true },
+  { key:'pi5',          name:'Raspberry Pi 5',     group:'pi5',         color:'green',  printable:false },
+  { key:'wing_left',    name:'Left Wing',          group:'front_shell', color:'blue',   printable:true },
+  { key:'wing_right',   name:'Right Wing',         group:'front_shell', color:'blue',   printable:true },
+  { key:'beak',         name:'Beak',               group:'front_shell', color:'orange', printable:true },
+  { key:'eye_left',     name:'Left Eye',           group:'front_shell', color:'black',  printable:true },
+  { key:'eye_right',    name:'Right Eye',          group:'front_shell', color:'black',  printable:true },
+  { key:'foot_left',    name:'Left Foot',          group:'front_shell', color:'orange', printable:true },
+  { key:'foot_right',   name:'Right Foot',         group:'front_shell', color:'orange', printable:true },
+  { key:'bottom_stand', name:'Bottom Stand (optional)', group:'front_shell', color:'blue', printable:true },
+  { key:'rear_shell',   name:'Rear Shell',         group:'rear_shell',  color:'blue',   printable:true },
+  { key:'screws',       name:'Assembly Screws',    group:'screws',      color:'silver', printable:false },
+];
+
+// per-part visibility (electronics-group default ON) and explode direction
+const partState = {};
+PARTS_META.forEach(p => { partState[p.key] = { visible:true, selected:false }; });
+
+const GROUPS = ['front_shell','rear_shell','display','pi5','camera','brackets','screws'];
+const groupVisible = {}; GROUPS.forEach(g => groupVisible[g]=true);
+
+// ===================================================================
+// design parameters (live sliders)
+// ===================================================================
+const DEFAULTS = { bodyH:192, bodyW:215, bodyD:58, dispScale:100, camY:0, wingScale:100, rearT:10 };
+const params = Object.assign({}, DEFAULTS);
+
+// confirmed real-world constants (used for labels + fit-check math)
+const DISPLAY_W = 164.9, DISPLAY_H = 102.0;
+const PI_W = 85, PI_H = 56, PI_HOLE_DX = 58, PI_HOLE_DY = 49;
+const WALL = 2.6;
+
+let instances = []; // rebuilt every time params/explode state changes shape
+
+function disposeInstances(){
+  instances.forEach(inst => {
+    gl.deleteBuffer(inst.buf.posBuf);
+    gl.deleteBuffer(inst.buf.normBuf);
+    gl.deleteBuffer(inst.buf.idxBuf);
+  });
+  instances = [];
+}
+
+function addInstance(key, mesh, center, explodeDir, explodeDist, shellLike, dims){
+  const meta = PARTS_META.find(p=>p.key===key);
+  instances.push({
+    key, meta,
+    buf: makeBuffers(mesh),
+    color: COLORS[meta.color],
+    center, explodeDir, explodeDist,
+    shellLike: !!shellLike,
+    dims
+  });
+}
+
+function rebuildScene(){
+  disposeInstances();
+
+  const bodyW = params.bodyW, bodyH = params.bodyH, bodyD = params.bodyD;
+  const rx = bodyW/2, ry = bodyH/2, rz = bodyD/2;
+  const bulgeFn = y => 1 + 0.28*(1-y*y);
+  const flattenAt = -0.72;
+
+  // ---- front half of body shell (z >= 0) ----
+  const frontMesh = buildEllipsoid(rx, ry, rz, 40, 28, bulgeFn, flattenAt, 0, 0.5);
+  addInstance('front_shell', frontMesh, [0,0,0], [0,0,1], 60, true,
+    `~${bodyW.toFixed(0)}×${bodyH.toFixed(0)}×${(bodyD/2).toFixed(0)} mm`);
+
+  // ---- rear half of body shell (z <= 0), thickness driven by rearT slider (cosmetic) ----
+  const rearMesh = buildEllipsoid(rx, ry, rz*(0.35+params.rearT/40), 40, 28, bulgeFn, flattenAt, 0.5, 1);
+  addInstance('rear_shell', rearMesh, [0,0,0], [0,0,-1], 90, true,
+    `~${bodyW.toFixed(0)}×${bodyH.toFixed(0)}×${params.rearT.toFixed(0)} mm wall cap`);
+
+  // ---- display geometry (scaled by dispScale slider) ----
+  const dispW = DISPLAY_W * (params.dispScale/100);
+  const dispH = DISPLAY_H * (params.dispScale/100);
+  const displayTopY = -8 + dispH/2;
+  const beakY = displayTopY + 10, eyeY = displayTopY + 26;
+  const camY = displayTopY + 42 + params.camY;
+  const frontZ = rz * 0.95;
+
+  const bellyMesh = buildPlane(dispW+16, dispH+16, 1);
+  addInstance('belly', bellyMesh, [0,-8,frontZ+1], [0,0,1], 30, false, `${(dispW+16).toFixed(0)}×${(dispH+16).toFixed(0)} mm`);
+
+  const frameMesh = buildPlane(dispW+8, dispH+8, 1);
+  addInstance('display_frame', frameMesh, [0,-8,frontZ+2], [0,0,1], 32, false, `${(dispW+8).toFixed(0)}×${(dispH+8).toFixed(0)} mm (PLACEHOLDER thickness)`);
+
+  const screenMesh = buildPlane(dispW, dispH, 1);
+  addInstance('display', screenMesh, [0,-8,frontZ+3], [0,0,1], 15, false, `${dispW.toFixed(1)}×${dispH.toFixed(1)} mm (164.9×102.0 outer, CONFIRMED)`);
+
+  // ---- camera bracket + module, near the forehead ----
+  const camBoxMesh = buildBox(26,25,10);
+  addInstance('camera_bracket', camBoxMesh, [0,camY,frontZ+4], [0,0,1], 45, false, '~26×25×10 mm (PLACEHOLDER)');
+  const camLensMesh = buildCylinder(4,6,20);
+  const camModuleMesh = mergeMeshes([ {mesh:buildBox(18,17,6), offset:[0,0,0]}, {mesh:rotateMeshX(camLensMesh,90), offset:[0,0,5]} ]);
+  addInstance('camera', camModuleMesh, [0,camY,frontZ+6], [0,0,1], 35, false, 'PLACEHOLDER dims — tell us the real size');
+
+  // ---- eyes ----
+  const eyeMesh = buildEllipsoid(8.5,8.5,8.5, 16, 12, null, null);
+  addInstance('eye_left', eyeMesh, [-(dispW/2-6), eyeY, frontZ+2], [0,0,1], 55, false, 'Ø17 mm');
+  addInstance('eye_right', eyeMesh, [(dispW/2-6), eyeY, frontZ+2], [0,0,1], 55, false, 'Ø17 mm');
+
+  // ---- beak ----
+  const beakMesh = buildEllipsoid(10,7,13, 16, 12, null, -0.2);
+  addInstance('beak', rotateMeshX(beakMesh,-90), [0,beakY,frontZ+2], [0,0,1], 55, false, '24×16×20 mm');
+
+  // ---- wings ----
+  const wScale = params.wingScale/100;
+  const wingMesh = buildEllipsoid(9*wScale, 29*wScale, 8*wScale, 16, 12, null, null);
+  addInstance('wing_left', wingMesh, [-(bodyW/2-4), 0, 0], [-1,0,0], 40, false, `58×16×11 mm ×${wScale.toFixed(2)}`);
+  addInstance('wing_right', wingMesh, [(bodyW/2-4), 0, 0], [1,0,0], 40, false, `58×16×11 mm ×${wScale.toFixed(2)}`);
+
+  // ---- feet ----
+  const footMesh = buildEllipsoid(18,8,21, 16, 12, null, null);
+  addInstance('foot_left', footMesh, [-22, -bodyH/2, 6], [0,-1,0], 35, false, '36×42×16 mm');
+  addInstance('foot_right', footMesh, [22, -bodyH/2, 6], [0,-1,0], 35, false, '36×42×16 mm');
+
+  // ---- bottom stand ----
+  const standMesh = buildEllipsoid(bodyW/2+6, 4, rz*0.6+6, 32, 6, null, null);
+  addInstance('bottom_stand', standMesh, [0,-bodyH/2-8,0], [0,-1,0], 50, false, `~${(bodyW+12).toFixed(0)}×${(bodyD*0.6+12).toFixed(0)} mm footprint`);
+
+  // ---- Pi 5 bracket + board mock (with visible connector/hole detail) ----
+  const piZ = -frontZ+6;
+  const piBracketMesh = buildPlane(PI_W+10, PI_H+10, -1);
+  addInstance('pi_bracket', piBracketMesh, [0, -bodyH/2+46, piZ-2], [0,0,-1], 20, false, `${(PI_W+10)}×${(PI_H+10)} mm`);
+
+  const pi5Parts = [
+    { mesh:buildBox(PI_W,PI_H,1.6), offset:[0,0,0] },               // board
+    { mesh:buildBox(15,12,3), offset:[-PI_W/2+10,PI_H/2-9,3] },     // USB-C/power block
+    { mesh:buildBox(16,14,3), offset:[-PI_W/2+28,PI_H/2-10,3] },    // ethernet
+    { mesh:buildBox(18,8,3),  offset:[-PI_W/2+28,-PI_H/2+8,3] },    // USB ports
+    { mesh:buildBox(32,3,2),  offset:[10,-PI_H/2+5,2] },            // GPIO header strip
+  ];
+  const pi5Mesh = mergeMeshes(pi5Parts);
+  addInstance('pi5', pi5Mesh, [0, -bodyH/2+46, piZ], [0,0,-1], 40, false,
+    `${PI_W}×${PI_H} mm board, holes ${PI_HOLE_DX}×${PI_HOLE_DY} mm (CONFIRMED)`);
+
+  // ---- assembly screws (illustrative aggregate) ----
+  const screwMesh = buildCylinder(1.8, 6, 10);
+  const screwOffsets = [
+    [dispW/2+2, displayTopY, frontZ+2],[-dispW/2-2, displayTopY, frontZ+2],
+    [dispW/2+2, displayTopY-dispH, frontZ+2],[-dispW/2-2, displayTopY-dispH, frontZ+2],
+  ];
+  const screwsMesh = mergeMeshes(screwOffsets.map(o=>({mesh:rotateMeshX(screwMesh,90), offset:o})));
+  addInstance('screws', screwsMesh, [0,0,0], [0,0,1], 70, false, 'M2/M3 screws, illustrative only');
+
+  updateFitChecks();
+  rebuildPartsList();
+}
+
+function rotateMeshX(mesh, deg){
+  const rad = deg*Math.PI/180, c=Math.cos(rad), s=Math.sin(rad);
+  const pos = new Float32Array(mesh.positions.length);
+  const norm = new Float32Array(mesh.normals.length);
+  for (let i=0;i<mesh.positions.length;i+=3){
+    const y=mesh.positions[i+1], z=mesh.positions[i+2];
+    pos[i]=mesh.positions[i]; pos[i+1]=y*c-z*s; pos[i+2]=y*s+z*c;
+    const ny=mesh.normals[i+1], nz=mesh.normals[i+2];
+    norm[i]=mesh.normals[i]; norm[i+1]=ny*c-nz*s; norm[i+2]=ny*s+nz*c;
+  }
+  return { positions:pos, normals:norm, indices:mesh.indices };
+}
+
+function mergeMeshes(parts){
+  let positions=[], normals=[], indices=[], vOffset=0;
+  parts.forEach(({mesh,offset})=>{
+    for (let i=0;i<mesh.positions.length;i+=3){
+      positions.push(mesh.positions[i]+offset[0], mesh.positions[i+1]+offset[1], mesh.positions[i+2]+offset[2]);
+    }
+    normals.push(...mesh.normals);
+    mesh.indices.forEach(idx => indices.push(idx+vOffset));
+    vOffset += mesh.positions.length/3;
+  });
+  return { positions:new Float32Array(positions), normals:new Float32Array(normals), indices:new Uint16Array(indices) };
+}
+
+// ===================================================================
+// fit-check logic — PASS/FAIL only when based on CONFIRMED numbers,
+// UNKNOWN whenever a real PLACEHOLDER hardware measurement is involved.
+// ===================================================================
+const FIT_CHECKS = [
+  { id:1, label:'Display fits inside shell cavity', kind:'unknown', why:'needs real display thickness' },
+  { id:2, label:'Display screw holes align with frame', kind:'unknown', why:'needs real hole spacing' },
+  { id:3, label:'Pi 5 fits in rear enclosure depth', kind:'compute' },
+  { id:4, label:'Pi connector clearance (USB/HDMI/USB-C/microSD)', kind:'unknown', why:'needs real port protrusion + cable bend clearance' },
+  { id:5, label:'Camera module fits bracket', kind:'unknown', why:'needs real camera module size' },
+  { id:6, label:'Rear shell closes without collision', kind:'unknown', why:'needs real display + camera depth' },
+  { id:7, label:'Internal clearance sufficient (no squeezed cables)', kind:'unknown', why:'needs real component sizes' },
+  { id:8, label:'Wall thickness meets FDM minimum (≥2mm)', kind:'compute' },
+  { id:9, label:'Cable routing does not interfere with mounting', kind:'unknown', why:'needs real display/camera cable paths' },
+  { id:10, label:'Robot stands stably on its feet', kind:'compute' },
+];
+
+function computeFitResult(check){
+  if (check.kind === 'unknown') return { status:'UNKNOWN', detail:check.why };
+  if (check.id === 3) {
+    const neededDepth = 1.6 + 16 + WALL + 4; // board + port stack + wall + margin, approx from confirmed Pi5 numbers
+    const available = params.bodyD/2 - WALL;
+    return available >= neededDepth
+      ? { status:'PASS', detail:`${available.toFixed(0)}mm available ≥ ${neededDepth.toFixed(0)}mm needed` }
+      : { status:'FAIL', detail:`only ${available.toFixed(0)}mm available, need ≥${neededDepth.toFixed(0)}mm — increase body depth` };
+  }
+  if (check.id === 8) {
+    return WALL >= 2.0
+      ? { status:'PASS', detail:`wall = ${WALL}mm ≥ 2.0mm FDM minimum` }
+      : { status:'FAIL', detail:`wall = ${WALL}mm is below the 2.0mm FDM minimum` };
+  }
+  if (check.id === 10) {
+    const footSpan = 44; // left+right foot center offset range, matches foot placement (±22)
+    const ratio = footSpan / params.bodyW;
+    return ratio >= 0.18
+      ? { status:'PASS', detail:`foot stance ${(ratio*100).toFixed(0)}% of body width` }
+      : { status:'FAIL', detail:`foot stance only ${(ratio*100).toFixed(0)}% of body width — widen feet or narrow body` };
+  }
+  return { status:'UNKNOWN', detail:'' };
+}
+
+function updateFitChecks(){
+  const list = document.getElementById('fitList');
+  list.innerHTML = '';
+  FIT_CHECKS.forEach(check => {
+    const result = computeFitResult(check);
+    const row = document.createElement('div');
+    row.className = 'fitRow';
+    row.innerHTML = `<div class="dot ${result.status}"></div>
+      <div class="fitLabel">${check.id}. ${check.label}<br><span class="fitTag">${result.detail||''}</span></div>`;
+    list.appendChild(row);
+  });
+}
+
+// ===================================================================
+// Parts List panel
+// ===================================================================
+let selectedKey = null;
+function rebuildPartsList(){
+  const list = document.getElementById('partsList');
+  list.innerHTML = '';
+  PARTS_META.forEach(meta => {
+    const inst = instances.find(i=>i.key===meta.key);
+    const row = document.createElement('div');
+    row.className = 'partRow' + (selectedKey===meta.key ? ' selected' : '');
+    const dims = inst ? inst.dims : '';
+    row.innerHTML = `
+      <input type="checkbox" ${partState[meta.key].visible?'checked':''} data-key="${meta.key}">
+      <div class="swatch" style="background:rgb(${COLORS[meta.color].map(c=>Math.round(c*255)).join(',')})"></div>
+      <div class="pname">${meta.name}${meta.printable?'':' <i>(ref)</i>'}</div>
+    `;
+    const dimDiv = document.createElement('div');
+    dimDiv.className = 'pdims';
+    dimDiv.textContent = dims;
+    row.appendChild(dimDiv);
+    row.querySelector('input').addEventListener('click', e => {
+      e.stopPropagation();
+      partState[meta.key].visible = e.target.checked;
+    });
+    row.addEventListener('click', () => {
+      selectedKey = (selectedKey===meta.key) ? null : meta.key;
+      rebuildPartsList();
+    });
+    list.appendChild(row);
+  });
+}
+
+function buildElecPanel(){
+  const list = document.getElementById('elecList');
+  list.innerHTML = '';
+  const names = { front_shell:'Front shell', rear_shell:'Rear shell', display:'Display', pi5:'Raspberry Pi 5', camera:'Camera', brackets:'Brackets', screws:'Screws' };
+  GROUPS.forEach(g => {
+    const label = document.createElement('label');
+    label.innerHTML = `<input type="checkbox" checked data-group="${g}"> ${names[g]}`;
+    label.querySelector('input').addEventListener('change', e => { groupVisible[g] = e.target.checked; });
+    list.appendChild(label);
+  });
+}
+buildElecPanel();
+
+// ===================================================================
+// camera: orbit + pan + zoom + view presets
+// ===================================================================
+let yaw = 0.7, pitch = -0.35, distance = 480, panX = 0, panY = -20;
+let dragging = false, panning = false, lastX = 0, lastY = 0;
+
+canvas.addEventListener('mousedown', e => {
+  if (e.shiftKey || e.button === 2) panning = true; else dragging = true;
+  lastX = e.clientX; lastY = e.clientY;
+  canvas.classList.add('dragging');
+});
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+window.addEventListener('mouseup', () => { dragging=false; panning=false; canvas.classList.remove('dragging'); });
+window.addEventListener('mousemove', e => {
+  const dx = e.clientX-lastX, dy = e.clientY-lastY;
+  if (dragging) {
+    yaw += dx*0.01;
+    pitch += dy*0.01;
+    pitch = Math.max(-1.5, Math.min(1.5, pitch));
+  } else if (panning) {
+    panX += dx*0.6;
+    panY -= dy*0.6;
+  }
+  lastX = e.clientX; lastY = e.clientY;
+});
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  distance = Math.max(120, Math.min(1400, distance + e.deltaY*0.6));
+}, { passive:false });
+
+const VIEW_PRESETS = {
+  front:  { yaw:0,            pitch:0,      distance:480 },
+  rear:   { yaw:Math.PI,      pitch:0,      distance:480 },
+  side:   { yaw:Math.PI/2,    pitch:0,      distance:480 },
+  top:    { yaw:0,            pitch:-Math.PI/2+0.01, distance:500 },
+  bottom: { yaw:0,            pitch:Math.PI/2-0.01,  distance:500 },
+  iso:    { yaw:0.7,          pitch:-0.35,  distance:480 },
+};
+document.querySelectorAll('#viewButtons button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#viewButtons button').forEach(b=>b.classList.remove('active'));
+    btn.classList.add('active');
+    const preset = VIEW_PRESETS[btn.dataset.view];
+    yaw = preset.yaw; pitch = preset.pitch; distance = preset.distance; panX=0; panY=-20;
+  });
+});
+
+// ===================================================================
+// explode / x-ray / dimension toggle
+// ===================================================================
+let explodeFactor = 0, xrayFactor = 0, showDims = false;
+document.getElementById('explodeSlider').addEventListener('input', e => {
+  explodeFactor = e.target.value/100;
+  document.getElementById('explodeVal').textContent = e.target.value+'%';
+});
+document.getElementById('xraySlider').addEventListener('input', e => {
+  xrayFactor = e.target.value/100;
+  document.getElementById('xrayVal').textContent = e.target.value+'%';
+});
+document.getElementById('dimToggle').addEventListener('change', e => {
+  showDims = e.target.checked;
+  labelLayer.style.display = showDims ? 'block' : 'none';
+});
+labelLayer.style.display = 'none';
+labelLayer.style.position = 'absolute';
+labelLayer.style.inset = '0';
+labelLayer.style.pointerEvents = 'none';
+labelLayer.style.zIndex = 9;
+
+// ===================================================================
+// design sliders
+// ===================================================================
+function bindSlider(id, key, suffix){
+  const slider = document.getElementById('s_'+id);
+  const out = document.getElementById('v_'+id);
+  function update(){
+    params[key] = parseFloat(slider.value);
+    out.textContent = slider.value + (suffix||'');
+    rebuildScene();
+  }
+  slider.addEventListener('input', update);
+  update();
+}
+bindSlider('bodyH','bodyH',' mm');
+bindSlider('bodyW','bodyW',' mm');
+bindSlider('bodyD','bodyD',' mm');
+bindSlider('dispScale','dispScale','%');
+bindSlider('camY','camY',' mm');
+bindSlider('wingScale','wingScale','%');
+bindSlider('rearT','rearT',' mm');
+
+document.getElementById('resetDesign').addEventListener('click', () => {
+  Object.keys(DEFAULTS).forEach(k => {
+    const idMap = { bodyH:'s_bodyH', bodyW:'s_bodyW', bodyD:'s_bodyD', dispScale:'s_dispScale', camY:'s_camY', wingScale:'s_wingScale', rearT:'s_rearT' };
+    document.getElementById(idMap[k]).value = DEFAULTS[k];
+    document.getElementById(idMap[k]).dispatchEvent(new Event('input'));
+  });
+});
+
+// ===================================================================
+// dimension labels (DOM overlay, projected from 3D each frame)
+// ===================================================================
+function makeDimLabel(){
+  const el = document.createElement('div');
+  el.className = 'dimLabel';
+  labelLayer.appendChild(el);
+  return el;
+}
+const dimLabels = {
+  height: makeDimLabel(), width: makeDimLabel(), depth: makeDimLabel(),
+  display: makeDimLabel(), camera: makeDimLabel(), pi: makeDimLabel(), rear: makeDimLabel(),
+};
+
+function project(mvp, x, y, z){
+  const [cx,cy,,w] = m4Apply(mvp, x, y, z);
+  const sx = (cx*0.5+0.5) * canvas.clientWidth;
+  const sy = (1-(cy*0.5+0.5)) * canvas.clientHeight;
+  return { x:sx, y:sy, behind: w<=0 };
+}
+
+function updateDimLabels(mvp){
+  if (!showDims) return;
+  const bodyW=params.bodyW, bodyH=params.bodyH, bodyD=params.bodyD;
+  const dispW = DISPLAY_W*(params.dispScale/100), dispH = DISPLAY_H*(params.dispScale/100);
+  const displayTopY = -8 + dispH/2;
+  const camY = displayTopY + 42 + params.camY;
+
+  place(dimLabels.height, mvp, 0, bodyH/2+10, 0, `Total height ≈ ${bodyH.toFixed(0)} mm`);
+  place(dimLabels.width, mvp, bodyW/2+10, 0, 0, `Body width ≈ ${bodyW.toFixed(0)} mm`);
+  place(dimLabels.depth, mvp, 0, 0, bodyD/2+10, `Body depth ≈ ${bodyD.toFixed(0)} mm`);
+  place(dimLabels.display, mvp, 0, -8, bodyD*0.5, `Display ${dispW.toFixed(0)}×${dispH.toFixed(0)} mm`);
+  place(dimLabels.camera, mvp, 0, camY, bodyD*0.5, `Camera Y: +${(42+params.camY).toFixed(0)}mm above display top`);
+  place(dimLabels.pi, mvp, 0, -bodyH/2+46, -bodyD*0.45, `Pi5 mount ${PI_HOLE_DX}×${PI_HOLE_DY} mm`);
+  place(dimLabels.rear, mvp, bodyW/2-10, 0, -bodyD*0.4, `Rear shell ≈ ${params.rearT.toFixed(0)} mm`);
+}
+function place(el, mvp, x, y, z, text){
+  const p = project(mvp, x, y, z);
+  if (p.behind) { el.style.display='none'; return; }
+  el.style.display='block';
+  el.style.left = p.x+'px';
+  el.style.top = p.y+'px';
+  el.textContent = text;
+}
+
+// ===================================================================
+// render loop
+// ===================================================================
+gl.enable(gl.DEPTH_TEST);
+gl.clearColor(0.933, 0.945, 0.961, 1);
+
+function render(){
+  resize();
+  const aspect = canvas.width/canvas.height;
+  const proj = m4Perspective(Math.PI/4, aspect, 1, 4000);
+  const view = m4Multiply(m4Translate(panX,panY,-distance), m4Multiply(m4RotateX(pitch), m4RotateY(yaw)));
+  const vp = m4Multiply(proj, view);
+
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  // ground grid
+  gl.useProgram(gridProg);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
+  gl.vertexAttribPointer(gridAPosition, 3, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(gridAPosition);
+  const gridModel = m4Translate(0, -params.bodyH/2-30, 0);
+  gl.uniformMatrix4fv(gridUMVP, false, m4Multiply(vp, gridModel));
+  gl.uniform3f(gridUColor, 0.75, 0.78, 0.82);
+  gl.drawArrays(gl.LINES, 0, gridPositions.length/3);
+
+  // visible instances, split opaque vs transparent for correct blending
+  const visible = instances.filter(inst => partState[inst.key].visible && groupVisible[inst.meta.group]);
+  const opaque = [], blended = [];
+  visible.forEach(inst => {
+    const alpha = inst.shellLike ? (1 - xrayFactor*0.9) : 1.0;
+    (alpha < 0.999 ? blended : opaque).push({inst, alpha});
+  });
+  blended.sort((a,b) => {
+    const za = a.inst.center[2], zb = b.inst.center[2];
+    const da = m4Apply(view, za, 0, 0)[2], db = m4Apply(view, zb, 0, 0)[2];
+    return da - db;
+  });
+
+  gl.useProgram(prog);
+  function drawInst(inst, alpha){
+    const ex = inst.explodeDir[0]*inst.explodeDist*explodeFactor;
+    const ey = inst.explodeDir[1]*inst.explodeDist*explodeFactor;
+    const ez = inst.explodeDir[2]*inst.explodeDist*explodeFactor;
+    const model = m4Translate(inst.center[0]+ex, inst.center[1]+ey, inst.center[2]+ez);
+    const mvp = m4Multiply(vp, model);
+    gl.bindBuffer(gl.ARRAY_BUFFER, inst.buf.posBuf);
+    gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(aPosition);
+    gl.bindBuffer(gl.ARRAY_BUFFER, inst.buf.normBuf);
+    gl.vertexAttribPointer(aNormal, 3, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(aNormal);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, inst.buf.idxBuf);
+    gl.uniformMatrix4fv(uModel, false, model);
+    gl.uniformMatrix4fv(uMVP, false, mvp);
+    gl.uniformMatrix3fv(uNormalMat, false, new Float32Array([model[0],model[1],model[2], model[4],model[5],model[6], model[8],model[9],model[10]]));
+    gl.uniform3f(uColor, inst.color[0], inst.color[1], inst.color[2]);
+    gl.uniform1f(uAlpha, alpha);
+    gl.uniform1f(uHighlight, selectedKey===inst.key ? 1.0 : 0.0);
+    gl.drawElements(gl.TRIANGLES, inst.buf.count, gl.UNSIGNED_SHORT, 0);
+  }
+
+  gl.disable(gl.BLEND);
+  gl.depthMask(true);
+  opaque.forEach(({inst,alpha}) => drawInst(inst, alpha));
+
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(false);
+  blended.forEach(({inst,alpha}) => drawInst(inst, alpha));
+  gl.depthMask(true);
+  gl.disable(gl.BLEND);
+
+  updateDimLabels(vp);
+
+  requestAnimationFrame(render);
+}
+
+resize();
+rebuildScene();
+render();
+</script>
+</body>
+</html>
